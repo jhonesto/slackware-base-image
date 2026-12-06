@@ -49,8 +49,27 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Checkout do repositório
-        uses: actions/checkout@v4
+      - name: Checkout do repositório (compatível com Git SHA-256)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          # Este repositório utiliza Git com object-format=sha256.
+          # O actions/checkout@v4 inicializa o repositório local em SHA-1 por padrão e
+          # falha ao buscar o hash SHA-256 ("fatal: couldn't find remote ref ...").
+          # O git clone negocia automaticamente o formato SHA-256 com o servidor do GitHub.
+          git clone --depth=1 --branch "${GITHUB_REF_NAME}" \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+
+          # Se o commit exato que disparou o workflow não for o HEAD atual, busca o histórico
+          if [ "$(git rev-parse HEAD)" != "${GITHUB_SHA}" ]; then
+            git fetch --unshallow origin "${GITHUB_REF_NAME}" || git fetch origin "${GITHUB_SHA}"
+            git checkout --detach "${GITHUB_SHA}"
+          fi
+
+          # Remove o token da URL salva em .git/config
+          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
 
       - name: Instalar dependências no runner
         run: |
@@ -78,10 +97,10 @@ jobs:
           TREE_NAME="slackware${DIRSUFFIX}-${SL_VERSION}"
           MIRROR_DEST="${SL_REPO}/${TREE_NAME}"
 
-          # Mirrors oficiais (OSUOSL é o mirror primário usado também dentro do script)
-          RSYNC_PRIMARY="rsync://rsync.osuosl.org/slackware/${TREE_NAME}"
-          RSYNC_FALLBACK="rsync://mirrors.slackware.com/slackware/${TREE_NAME}"
-          HTTP_FALLBACK="https://mirrors.slackware.com/slackware/${TREE_NAME}"
+          # Mirror primário SlackBuilds.org + fallbacks oficiais
+          RSYNC_PRIMARY="rsync://mirror.slackbuilds.org/slackware/${TREE_NAME}"
+          RSYNC_FALLBACK="rsync://rsync.osuosl.org/slackware/${TREE_NAME}"
+          HTTP_FALLBACK="https://mirror.slackbuilds.org/slackware/${TREE_NAME}"
 
           # Apenas as séries usadas pela SL_PKGLIST do create_slackware_docker_image.sh
           # (economiza banda e evita esgotar o disco do runner com KDE/X11/source)
@@ -128,11 +147,11 @@ jobs:
 
           echo ">> Iniciando sincronização de ${TREE_NAME} em ${MIRROR_DEST}..."
           if sync_with_rsync "${RSYNC_PRIMARY}"; then
-            echo ">> Sincronização concluída via mirror primário (OSUOSL)."
+            echo ">> Sincronização concluída via mirror primário (SlackBuilds.org)."
           elif sync_with_rsync "${RSYNC_FALLBACK}"; then
-            echo ">> Sincronização concluída via mirror rsync secundário."
+            echo ">> Sincronização concluída via mirror rsync secundário (OSUOSL)."
           else
-            echo "::warning::Rsync falhou nos mirrors configurados. Tentando fallback com wget..."
+            echo "::warning::Rsync falhou nos mirrors configurados. Tentando fallback com wget (SlackBuilds.org)..."
             sync_with_wget "${HTTP_FALLBACK}"
             echo ">> Sincronização concluída via wget."
           fi

@@ -303,7 +303,7 @@ fi
 
 # Enable a Slackware mirror for slackpkg:
 cat <<EOT >> ${DOCK_ROOTDIR}/etc/slackpkg/mirrors
-http://slackware.osuosl.org/slackware${DIRSUFFIX}-${SL_VERSION}/
+https://mirror.slackbuilds.org/slackware/slackware${DIRSUFFIX}-${SL_VERSION}/
 EOT
 
 # Blacklist the l10n packages;
