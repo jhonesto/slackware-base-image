@@ -1,0 +1,243 @@
+name: Build and Push Slackware Base Image
+
+on:
+  # Execução manual sob demanda (com opção de sobrescrever versão/arquitetura)
+  workflow_dispatch:
+    inputs:
+      slackware_version:
+        description: "Versão do Slackware (ex: 15.0 ou current)"
+        required: false
+        default: "15.0"
+        type: string
+      slackware_arch:
+        description: "Arquitetura alvo (x86_64 ou i586)"
+        required: false
+        default: "x86_64"
+        type: choice
+        options:
+          - x86_64
+          - i586
+
+  # Agendamento semanal: toda segunda-feira às 00:00 UTC (atualização com patches de segurança)
+  schedule:
+    - cron: "0 0 * * 1"
+
+# Princípio do menor privilégio para o GITHUB_TOKEN
+permissions:
+  contents: read
+
+# Evita execuções concorrentes sobre o mesmo repositório/imagem
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SL_VERSION: ${{ inputs.slackware_version || '15.0' }}
+  SL_PKGARCH: ${{ inputs.slackware_arch || 'x86_64' }}
+  SL_REPO: /opt/slackware-mirror
+  DOCK_ROOTDIR: /tmp/docker-build
+  OUTPUT: /tmp
+
+jobs:
+  build:
+    # Runner VM do GitHub (ubuntu-latest).
+    # Nota sobre privilégios: em GitHub Actions, "privileged: true" não existe como
+    # chave direta do job (apenas "container.options: --privileged" quando se usa job
+    # em container). Rodando diretamente na VM ubuntu-latest, já temos acesso root via
+    # sudo (necessário para chroot/ldconfig/installpkg) e acesso nativo ao daemon Docker.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Instalar dependências no runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            rsync \
+            wget \
+            xz-utils \
+            bzip2 \
+            gzip \
+            tar \
+            openssl \
+            ca-certificates
+
+      - name: Sincronizar árvore de pacotes do Slackware (Rsync com fallback para Wget)
+        run: |
+          set -euo pipefail
+
+          if [ "${SL_PKGARCH}" = "x86_64" ]; then
+            DIRSUFFIX="64"
+          else
+            DIRSUFFIX=""
+          fi
+
+          TREE_NAME="slackware${DIRSUFFIX}-${SL_VERSION}"
+          MIRROR_DEST="${SL_REPO}/${TREE_NAME}"
+
+          # Mirrors oficiais (OSUOSL é o mirror primário usado também dentro do script)
+          RSYNC_PRIMARY="rsync://rsync.osuosl.org/slackware/${TREE_NAME}"
+          RSYNC_FALLBACK="rsync://mirrors.slackware.com/slackware/${TREE_NAME}"
+          HTTP_FALLBACK="https://mirrors.slackware.com/slackware/${TREE_NAME}"
+
+          # Apenas as séries usadas pela SL_PKGLIST do create_slackware_docker_image.sh
+          # (economiza banda e evita esgotar o disco do runner com KDE/X11/source)
+          SERIES="a ap d l n"
+
+          sync_with_rsync() {
+            local base_url="$1"
+            for dir in ${SERIES}; do
+              sudo mkdir -p "${MIRROR_DEST}/slackware${DIRSUFFIX}/${dir}"
+              sudo rsync -avz --delete --timeout=120 \
+                --include='*.t?z' --exclude='*' \
+                "${base_url}/slackware${DIRSUFFIX}/${dir}/" \
+                "${MIRROR_DEST}/slackware${DIRSUFFIX}/${dir}/"
+            done
+
+            # Sincroniza também os patches de segurança (inclusive subdiretórios)
+            sudo mkdir -p "${MIRROR_DEST}/patches/packages"
+            if [ "${SL_VERSION}" != "current" ]; then
+              sudo rsync -avz --delete --prune-empty-dirs --timeout=120 \
+                --include='*/' --include='*.t?z' --exclude='*' \
+                "${base_url}/patches/packages/" \
+                "${MIRROR_DEST}/patches/packages/"
+            fi
+          }
+
+          sync_with_wget() {
+            local base_url="$1"
+            for dir in ${SERIES}; do
+              sudo mkdir -p "${MIRROR_DEST}/slackware${DIRSUFFIX}/${dir}"
+              sudo wget -m -np -nH --cut-dirs=4 -q --show-progress \
+                -A "*.txz,*.tgz" -R "index.html*" \
+                -P "${MIRROR_DEST}/slackware${DIRSUFFIX}/${dir}" \
+                "${base_url}/slackware${DIRSUFFIX}/${dir}/"
+            done
+
+            sudo mkdir -p "${MIRROR_DEST}/patches/packages"
+            if [ "${SL_VERSION}" != "current" ]; then
+              sudo wget -m -np -nH --cut-dirs=4 -q --show-progress \
+                -A "*.txz,*.tgz" -R "index.html*" \
+                -P "${MIRROR_DEST}/patches/packages" \
+                "${base_url}/patches/packages/"
+            fi
+          }
+
+          echo ">> Iniciando sincronização de ${TREE_NAME} em ${MIRROR_DEST}..."
+          if sync_with_rsync "${RSYNC_PRIMARY}"; then
+            echo ">> Sincronização concluída via mirror primário (OSUOSL)."
+          elif sync_with_rsync "${RSYNC_FALLBACK}"; then
+            echo ">> Sincronização concluída via mirror rsync secundário."
+          else
+            echo "::warning::Rsync falhou nos mirrors configurados. Tentando fallback com wget..."
+            sync_with_wget "${HTTP_FALLBACK}"
+            echo ">> Sincronização concluída via wget."
+          fi
+
+      - name: Instalar Slackware pkgtools (installpkg) no runner
+        run: |
+          set -euo pipefail
+
+          if [ "${SL_PKGARCH}" = "x86_64" ]; then
+            DIRSUFFIX="64"
+          else
+            DIRSUFFIX=""
+          fi
+
+          TREE_DIR="${SL_REPO}/slackware${DIRSUFFIX}-${SL_VERSION}"
+
+          # Prioriza pkgtools em patches/packages e, se não houver, usa o da série a/
+          PKGTOOLS_PKG=$(find "${TREE_DIR}/patches/packages" -name "pkgtools-*.t?z" 2>/dev/null | head -n 1 || true)
+          if [ -z "${PKGTOOLS_PKG}" ]; then
+            PKGTOOLS_PKG=$(find "${TREE_DIR}/slackware${DIRSUFFIX}/a" -name "pkgtools-*.t?z" 2>/dev/null | head -n 1 || true)
+          fi
+
+          if [ -z "${PKGTOOLS_PKG}" ]; then
+            echo "::error::Pacote pkgtools-*.t?z não encontrado em ${TREE_DIR}."
+            exit 1
+          fi
+
+          echo ">> Extraindo installpkg de ${PKGTOOLS_PKG}..."
+          TMP_PKGTOOLS=$(mktemp -d)
+          tar -xf "${PKGTOOLS_PKG}" -C "${TMP_PKGTOOLS}" sbin/installpkg
+          sudo install -m 0755 "${TMP_PKGTOOLS}/sbin/installpkg" /usr/local/sbin/installpkg
+          # Garante execução com bash no Ubuntu (onde /bin/sh aponta para dash)
+          sudo sed -i '1s|^#!/bin/sh$|#!/bin/bash|' /usr/local/sbin/installpkg
+          rm -rf "${TMP_PKGTOOLS}"
+
+          which installpkg
+
+      - name: Executar create_slackware_docker_image.sh
+        run: |
+          set -euo pipefail
+
+          # Garante que DOCK_ROOTDIR não exista previamente para evitar o prompt interativo de 10s
+          sudo rm -rf "${DOCK_ROOTDIR}"
+
+          chmod +x create_slackware_docker_image.sh
+
+          # Executa com sudo -E (preserva SL_VERSION, SL_PKGARCH, SL_REPO, DOCK_ROOTDIR, OUTPUT)
+          # e explicitamente com bash, pois o script usa substituições de bash (${PKG//+/\\+})
+          # que falham sob o /bin/sh (dash) padrão do Ubuntu.
+          sudo -E bash ./create_slackware_docker_image.sh
+
+      - name: Login no Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Taguear e publicar imagem no Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+
+          if [ "${SL_PKGARCH}" = "x86_64" ]; then
+            SL_ARCH="x64"
+          else
+            SL_ARCH="ia32"
+          fi
+
+          LOCAL_IMAGE="slackware:base_${SL_ARCH}_${SL_VERSION}"
+          REMOTE_TAG_LATEST="${DOCKERHUB_USERNAME}/slackware:${SL_VERSION}-latest"
+          REMOTE_TAG_DATED="${DOCKERHUB_USERNAME}/slackware:${SL_VERSION}-$(date -u +%Y%m%d)"
+
+          # Confirma que a imagem foi importada pelo script; fallback para o .tar caso necessário
+          if ! docker image inspect "${LOCAL_IMAGE}" >/dev/null 2>&1; then
+            TAR_FILE=$(ls -t "${OUTPUT}"/slackware-"${SL_VERSION}"-"${SL_PKGARCH}"-minimal-*.tar 2>/dev/null | head -n 1 || true)
+            if [ -z "${TAR_FILE}" ]; then
+              echo "::error::Nem a imagem ${LOCAL_IMAGE} nem o arquivo .tar foram encontrados em ${OUTPUT}."
+              exit 1
+            fi
+            echo ">> Importando ${TAR_FILE} como ${LOCAL_IMAGE}..."
+            docker import "${TAR_FILE}" "${LOCAL_IMAGE}"
+          fi
+
+          # Smoke test básico na imagem gerada antes do push
+          docker run --rm "${LOCAL_IMAGE}" cat /etc/slackware-version
+
+          # Tagueia e publica a imagem (tag principal 15.0-latest + tag datada para rastreabilidade)
+          docker tag "${LOCAL_IMAGE}" "${REMOTE_TAG_LATEST}"
+          docker tag "${LOCAL_IMAGE}" "${REMOTE_TAG_DATED}"
+
+          docker push "${REMOTE_TAG_LATEST}"
+          docker push "${REMOTE_TAG_DATED}"
+
+      - name: Atualizar descrição no Docker Hub a partir do README.md
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ secrets.DOCKERHUB_USERNAME }}/slackware
+          readme-filepath: ./README.md
+
+      - name: Limpar arquivos temporários
+        if: always()
+        run: |
+          sudo rm -rf "${SL_REPO}" "${DOCK_ROOTDIR}"
+          sudo rm -f "${OUTPUT}"/slackware-*.tar
+          docker system prune -af || true
