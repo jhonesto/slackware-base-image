@@ -32,6 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  STABLE_VERSION: "15.0"
   SL_VERSION: ${{ inputs.slackware_version || '15.0' }}
   SL_PKGARCH: ${{ inputs.slackware_arch || 'x86_64' }}
   SL_REPO: /opt/slackware-mirror
@@ -258,8 +259,8 @@ jobs:
           fi
 
           LOCAL_IMAGE="slackware:base_${SL_ARCH}_${SL_VERSION}"
-          REMOTE_TAG_LATEST="${DOCKERHUB_USERNAME}/slackware:${SL_VERSION}-latest"
-          REMOTE_TAG_DATED="${DOCKERHUB_USERNAME}/slackware:${SL_VERSION}-$(date -u +%Y%m%d)"
+          REPO="${DOCKERHUB_USERNAME}/slackware"
+          BUILD_DATE="$(date -u +%Y%m%d)"
 
           # Confirma que a imagem foi importada pelo script; fallback para o .tar caso necessário
           if ! docker image inspect "${LOCAL_IMAGE}" >/dev/null 2>&1; then
@@ -275,12 +276,27 @@ jobs:
           # Smoke test básico na imagem gerada antes do push
           docker run --rm "${LOCAL_IMAGE}" cat /etc/slackware-version
 
-          # Tagueia e publica a imagem (tag principal 15.0-latest + tag datada para rastreabilidade)
-          docker tag "${LOCAL_IMAGE}" "${REMOTE_TAG_LATEST}"
-          docker tag "${LOCAL_IMAGE}" "${REMOTE_TAG_DATED}"
+          # Monta a lista de tags de acordo com versão e arquitetura
+          TAGS=()
+          if [ "${SL_PKGARCH}" = "x86_64" ]; then
+            TAGS+=("${REPO}:${SL_VERSION}-latest")
+            TAGS+=("${REPO}:${SL_VERSION}-${BUILD_DATE}")
+            # Atualiza "latest" e "<versão>" apenas para a release estável principal (x86_64)
+            if [ "${SL_VERSION}" = "${STABLE_VERSION}" ]; then
+              TAGS+=("${REPO}:latest")
+              TAGS+=("${REPO}:${SL_VERSION}")
+            fi
+          else
+            # Evita que builds manuais de outras arquiteturas (ex: i586) sobrescrevam x86_64/latest
+            TAGS+=("${REPO}:${SL_VERSION}-${SL_PKGARCH}-latest")
+            TAGS+=("${REPO}:${SL_VERSION}-${SL_PKGARCH}-${BUILD_DATE}")
+          fi
 
-          docker push "${REMOTE_TAG_LATEST}"
-          docker push "${REMOTE_TAG_DATED}"
+          for TAG in "${TAGS[@]}"; do
+            echo ">> Tagueando e enviando ${TAG}..."
+            docker tag "${LOCAL_IMAGE}" "${TAG}"
+            docker push "${TAG}"
+          done
 
       - name: Atualizar descrição no Docker Hub a partir do README.md
         uses: peter-evans/dockerhub-description@v4

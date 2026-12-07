@@ -2,7 +2,7 @@
 
 [![Build and Push Slackware Base Image](https://github.com/jhonesto/slackware-base-image/actions/workflows/build-slackware.yml/badge.svg)](https://github.com/jhonesto/slackware-base-image/actions/workflows/build-slackware.yml)
 [![Docker Pulls](https://img.shields.io/docker/pulls/jhonesto/slackware)](https://hub.docker.com/r/jhonesto/slackware)
-[![Docker Image Size](https://img.shields.io/docker/image-size/jhonesto/slackware/15.0-latest)](https://hub.docker.com/r/jhonesto/slackware)
+[![Docker Image Size](https://img.shields.io/docker/image-size/jhonesto/slackware/latest)](https://hub.docker.com/r/jhonesto/slackware)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/jhonesto/slackware-base-image/blob/main/LICENSE)
 
 A minimal, up-to-date **Slackware Linux 15.0 (`x86_64`)** base image for Docker and OCI containers, built from official Slackware packages and automatically rebuilt every week with the latest security patches.
@@ -16,7 +16,7 @@ A minimal, up-to-date **Slackware Linux 15.0 (`x86_64`)** base image for Docker 
 
 | Tag | Slackware Version | Architecture | Description |
 | --- | --- | --- | --- |
-| `15.0-latest` | Slackware64 15.0 | `linux/amd64` | Latest weekly build including official security patches |
+| `latest`, `15.0`, `15.0-latest` | Slackware64 15.0 | `linux/amd64` | Latest weekly build of the current stable release including official security patches |
 | `15.0-YYYYMMDD` | Slackware64 15.0 | `linux/amd64` | Dated snapshot (e.g. `15.0-20261206`) for reproducible builds |
 
 Images are automatically rebuilt and published every **Monday at 00:00 UTC** via GitHub Actions using the official package tree and `patches/packages` from [mirror.slackbuilds.org](https://mirror.slackbuilds.org/slackware/).
@@ -28,7 +28,7 @@ Images are automatically rebuilt and published every **Monday at 00:00 UTC** via
 ### Pull the image
 
 ```bash
-docker pull jhonesto/slackware:15.0-latest
+docker pull jhonesto/slackware:latest
 ```
 
 ### Run an interactive shell
@@ -36,13 +36,13 @@ docker pull jhonesto/slackware:15.0-latest
 > **Note:** Because this image is generated with `docker import`, it does not define a default `CMD`. Pass `/bin/bash` (or your desired command) when running a container directly.
 
 ```bash
-docker run --rm -it jhonesto/slackware:15.0-latest /bin/bash
+docker run --rm -it jhonesto/slackware:latest /bin/bash
 ```
 
 ### Verify the Slackware version
 
 ```bash
-docker run --rm jhonesto/slackware:15.0-latest cat /etc/slackware-version
+docker run --rm jhonesto/slackware:latest cat /etc/slackware-version
 ```
 
 ---
@@ -52,7 +52,7 @@ docker run --rm jhonesto/slackware:15.0-latest cat /etc/slackware-version
 `slackpkg` is pre-configured for non-interactive container builds (`DIALOG=off`, `POSTINST=off`, `SPINNING=off`) with its GPG key and package metadata cache already initialized.
 
 ```dockerfile
-FROM jhonesto/slackware:15.0-latest
+FROM jhonesto/slackware:15.0
 
 # Update package lists, apply any new patches, and install packages
 RUN slackpkg -batch=on -default_answer=y update \
