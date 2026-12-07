@@ -198,10 +198,16 @@ jobs:
 
           chmod +x create_slackware_docker_image.sh
 
-          # Executa com sudo -E (preserva SL_VERSION, SL_PKGARCH, SL_REPO, DOCK_ROOTDIR, OUTPUT)
-          # e explicitamente com bash, pois o script usa substituições de bash (${PKG//+/\\+})
-          # que falham sob o /bin/sh (dash) padrão do Ubuntu.
-          sudo -E bash ./create_slackware_docker_image.sh
+          # Passa as variáveis explicitamente via "sudo env" (compatível com sudo-rs no
+          # ubuntu-latest, que ignora "-E") e executa com bash, pois o script usa
+          # substituições de bash (${PKG//+/\\+}) incompatíveis com /bin/sh (dash).
+          sudo env \
+            SL_VERSION="${SL_VERSION}" \
+            SL_PKGARCH="${SL_PKGARCH}" \
+            SL_REPO="${SL_REPO}" \
+            DOCK_ROOTDIR="${DOCK_ROOTDIR}" \
+            OUTPUT="${OUTPUT}" \
+            bash ./create_slackware_docker_image.sh
 
       - name: Login no Docker Hub
         uses: docker/login-action@v3
