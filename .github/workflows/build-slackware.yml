@@ -71,6 +71,42 @@ jobs:
           # Remove o token da URL salva em .git/config
           git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
 
+      - name: Validar formato dos secrets do Docker Hub
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          check_secret() {
+            local name="$1"
+            local val="$2"
+            if [ -z "${val}" ]; then
+              echo "::error::Secret ${name} está vazio."
+              exit 1
+            fi
+            if printf '%s' "${val}" | grep -q $'[\r\n]'; then
+              echo "::error::Secret ${name} contém quebra de linha (CR/LF). Salve o secret sem Enter no final."
+              exit 1
+            fi
+            if printf '%s' "${val}" | grep -q '[[:space:]]'; then
+              echo "::error::Secret ${name} contém espaços em branco. Remova espaços extras ao salvar o secret."
+              exit 1
+            fi
+          }
+          check_secret "DOCKERHUB_USERNAME" "${DH_USER}"
+          check_secret "DOCKERHUB_TOKEN" "${DH_TOKEN}"
+          if printf '%s' "${DH_USER}" | grep -q '[:/@]'; then
+            echo "::error::DOCKERHUB_USERNAME contém caractere inválido (':', '/' ou '@'). Use apenas o username (ex: jhonesto), não e-mail nem URL."
+            exit 1
+          fi
+          echo ">> Formato dos secrets validado."
+
+      - name: Login no Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Instalar dependências no runner
         run: |
           sudo apt-get update
@@ -208,12 +244,6 @@ jobs:
             DOCK_ROOTDIR="${DOCK_ROOTDIR}" \
             OUTPUT="${OUTPUT}" \
             bash ./create_slackware_docker_image.sh
-
-      - name: Login no Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Taguear e publicar imagem no Docker Hub
         env:
